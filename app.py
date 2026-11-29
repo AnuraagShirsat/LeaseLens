@@ -251,8 +251,9 @@ def show_evidence(finding) -> None:
                 st.write("Does it apply to you? " + finding.applicability_note)
         else:
             st.info(
-                "No verified rule was found in our knowledge base for this "
-                "clause. This does not mean no rule exists."
+                "Not tied to a specific legal rule. No verified rule was found "
+                "in our knowledge base for this clause. This does not mean no "
+                "rule exists."
             )
 
 
@@ -335,7 +336,7 @@ def show_findings_tab() -> None:
         key="filter_topic",
     )
 
-    # (3) Cards, high risk first
+    # (3) Cards, high risk first, split into rule-backed findings and general cautions
     shown = [
         f for f in findings
         if f.risk in chosen_risks and f.topic in chosen_topics
@@ -346,8 +347,25 @@ def show_findings_tab() -> None:
         st.info("No findings match the filters you chose.")
         return
 
-    for index, finding in enumerate(shown):
+    rule_findings = [
+        f for f in shown if f.evidence_status == "verified_rule" and f.rule_ids
+    ]
+    general_cautions = [
+        f for f in shown if not (f.evidence_status == "verified_rule" and f.rule_ids)
+    ]
+
+    for index, finding in enumerate(rule_findings):
         show_finding_card(finding, index)
+
+    if general_cautions:
+        st.markdown("### General cautions (no specific legal rule)")
+        st.caption(
+            "These cautions are based on the agreement text and are not tied "
+            "to a specific legal rule."
+        )
+        offset = len(rule_findings)
+        for index, finding in enumerate(general_cautions):
+            show_finding_card(finding, offset + index)
 
 
 # ---------------------------------------------------------------
