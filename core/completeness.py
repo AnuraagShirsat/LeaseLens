@@ -88,15 +88,15 @@ def _distinct_amounts(values: Iterable[Any]) -> list[float]:
 
 
 def _clause_texts(extract: AgreementExtract) -> list[str]:
-    """Clause texts, falling back to full_text when nothing was extracted."""
+    """Clause texts, including full_text."""
     texts = [c.text for c in extract.clauses if c.text]
-    if not texts and extract.full_text:
-        texts = [extract.full_text]
+    if extract.full_text:
+        texts.append(extract.full_text)
     return texts
 
 
 def _covers(extract: AgreementExtract, *keywords: str) -> bool:
-    """True when any keyword appears (case-insensitively) in any clause."""
+    """True when any keyword appears (case-insensitively) in any clause or full_text."""
     if not keywords:
         return False
     for text in _clause_texts(extract):
@@ -128,31 +128,61 @@ def _clause_ids_mentioning(extract: AgreementExtract, amounts: Iterable[Any]) ->
 
 
 def _is_missing(
-    value: Any,
-    extract: AgreementExtract,
+    extract_or_value: Any,
+    extract: AgreementExtract | None = None,
     keywords: Sequence[str] = (),
+    regexes: Sequence[str] = (),
 ) -> bool:
-    """A detail is missing when the extracted key term is absent, or when no
-    clause text appears to cover it.
-
-    ``keywords`` are the words that would show the agreement addresses the
-    topic.  When no keywords are supplied, only the key term is checked.
+    """Detect absence with code first: keyword and regex checks on the contract text.
+    Never let the model decide whether a clause is missing. Only report a gap
+    if the check finds nothing.
     """
-    if value is None:
+    if isinstance(extract_or_value, AgreementExtract):
+        target_extract = extract_or_value
+        kw = list(keywords) if keywords else (list(extract) if isinstance(extract, (list, tuple)) else [])
+        rx = list(regexes)
+    else:
+        target_extract = extract
+        kw = list(keywords)
+        rx = list(regexes)
+
+    if target_extract is None:
         return True
-    if not keywords:
-        return False
-    return not _covers(extract, *keywords)
+
+    all_texts = _clause_texts(target_extract)
+    combined = " ".join(all_texts).lower()
+    if not combined.strip():
+        return True
+
+    # Check keywords in contract text
+    for keyword in kw:
+        if keyword.lower() in combined:
+            return False
+
+    # Check regexes in contract text
+    for pat in rx:
+        if re.search(pat, combined, re.IGNORECASE):
+            return False
+
+    return True
 
 
 def _has_deposit_return_timeline(extract: AgreementExtract) -> bool:
-    """True when a sentence talks about returning/refunding the deposit."""
+    """True when text specifies a timeframe or condition for returning the deposit."""
+    pattern1 = (
+        r"\b(?:refund|return|repay|reimburse|pay\s+back)\w*\b[^\n\.\;]*?"
+        r"\b(?:within|\d+\s*(?:days?|weeks?|months?)|upon\s+vacat|"
+        r"at\s+the\s+time\s+of\s+vacat|on\s+handover|upon\s+handover)\b"
+    )
+    pattern2 = (
+        r"\b(?:within|\d+\s*(?:days?|weeks?|months?))\b[^\n\.\;]*?"
+        r"\b(?:refund|return|repay|reimburse|pay\s+back)\w*\b"
+    )
     for text in _clause_texts(extract):
-        for sentence in re.split(r"[.;\n]", text.lower()):
-            if "deposit" not in sentence:
-                continue
-            if any(hint in sentence for hint in _DEPOSIT_REFUND_HINTS):
-                return True
+        if re.search(pattern1, text, re.IGNORECASE) or re.search(
+            pattern2, text, re.IGNORECASE
+        ):
+            return True
     return False
 
 
@@ -207,7 +237,6 @@ def _find_conflicts(extract: AgreementExtract) -> list[GapFinding]:
 # --------------------------------------------------------------------------- #
 
 def _find_missing(extract: AgreementExtract) -> list[GapFinding]:
-    terms = extract.key_terms
     gaps: list[GapFinding] = []
 
     def add(title: str, reason: str, clause_ids: Iterable[str] = ()) -> None:
@@ -222,54 +251,70 @@ def _find_missing(extract: AgreementExtract) -> list[GapFinding]:
         )
 
     if _is_missing(
-        terms.monthly_rent,
         extract,
-        ("monthly rent", "rent payable", "per month", "rent of", "rent for"),
+        keywords=("monthly rent", "rent payable", "per month", "rent of", "rent for"),
+        regexes=(r"\brent\s+(?:of|is|shall\s+be|payable)\b", r"\b(?:rs\.?|inr|₹)\s*[\d,]+\s*(?:per\s+month|/-?\s*pm|\bpm\b)"),
     ):
         add(
             "Monthly rent amount is not stated",
             "The agreement does not state a monthly rent amount.",
         )
 
-    if _is_missing(terms.security_deposit, extract, ("security deposit", "deposit")):
+    if _is_missing(
+        extract,
+        keywords=("security deposit", "caution deposit", "interest-free deposit", "deposit of", "deposit amount"),
+        regexes=(r"\b(?:security\s+deposit|caution\s+deposit|deposit)\b",),
+    ):
         add(
             "Security deposit amount is not stated",
             "The agreement does not state a security deposit amount.",
         )
 
     if _is_missing(
-        terms.agreement_term_months,
         extract,
-        ("agreement term", "term of", "tenancy period", "lease period", "for a period of", "months"),
+        keywords=("agreement term", "term of", "tenancy period", "lease period", "for a period of", "months"),
+        regexes=(r"\b(?:term|period)\s+of\s+\d+\s+months\b", r"\bfor\s+(?:a\s+period\s+of\s+)?\d+\s+months\b"),
     ):
         add(
             "Agreement term is not stated",
             "The agreement does not state how long the tenancy is meant to last.",
         )
 
-    if _is_missing(terms.lock_in_months, extract, ("lock-in", "lock in", "lockin")):
+    if _is_missing(
+        extract,
+        keywords=("lock-in", "lock in", "lockin"),
+        regexes=(r"\block\s*-?\s*in\b",),
+    ):
         add(
             "Lock-in period is not stated",
             "The agreement does not state a lock-in period.",
         )
 
-    if _is_missing(terms.notice_period_days, extract, ("notice",)):
+    if _is_missing(
+        extract,
+        keywords=("notice",),
+        regexes=(r"\bnotice\b",),
+    ):
         add(
             "Notice period is not stated",
             "The agreement does not state how much notice either side must give.",
         )
 
     if _is_missing(
-        terms.rent_escalation_percent,
         extract,
-        ("escalat", "increase", "revision", "hike"),
+        keywords=("escalat", "increase", "revision", "hike"),
+        regexes=(r"\b(?:escalat|increase|revision|hike)\b",),
     ):
         add(
             "Rent escalation is not stated",
             "The agreement does not state whether or how the rent increases.",
         )
 
-    if not _covers(extract, "maintenance", "repair"):
+    if _is_missing(
+        extract,
+        keywords=("maintenance", "repair"),
+        regexes=(r"\b(?:maintenance|repairs?|upkeep)\b",),
+    ):
         add(
             "Who pays for maintenance and repairs is not stated",
             "The agreement does not say who is responsible for maintenance and repairs.",
@@ -282,21 +327,21 @@ def _find_missing(extract: AgreementExtract) -> list[GapFinding]:
             "be returned after the tenancy ends.",
         )
 
-    if not _covers(extract, "inventory", "annexure", "annex", "fixtures", "fittings", "schedule of"):
+    if _is_missing(
+        extract,
+        keywords=("inventory", "annexure", "annex", "fixtures", "fittings", "schedule of"),
+        regexes=(r"\b(?:inventory|annexure|fittings|fixtures)\b",),
+    ):
         add(
             "Inventory or annexure of fittings is not mentioned",
             "The agreement does not refer to an inventory or annexure listing "
             "the fittings and items handed over.",
         )
 
-    if not _covers(
+    if _is_missing(
         extract,
-        "registration",
-        "stamp duty",
-        "stamp-duty",
-        "stamped",
-        "notaris",
-        "notariz",
+        keywords=("registration", "stamp duty", "stamp-duty", "stamped", "notaris", "notariz"),
+        regexes=(r"\b(?:regist(?:er|ered|ration)|stamp\s*-?\s*duty|stamped|stamp\s+paper|notar[iy]z?e?d?)\b",),
     ):
         add(
             "Registration or stamp duty is not mentioned",
@@ -330,9 +375,12 @@ You are reviewing a single rental agreement for internal contradictions.
 
 Each clause below is labelled with its clause id.
 
-Report only contradictions that the clause text itself supports, for example
-a notice period that cannot be reconciled with a lock-in period, or two
-different dates, periods or amounts given for the same thing.
+Instructions:
+- Use only the contract text provided. Never infer clauses that aren't written.
+- Report only contradictions that the clause text itself supports, for example
+  a notice period that cannot be reconciled with a lock-in period, or two
+  different dates, periods or amounts given for the same thing.
+- Return an empty list if nothing applies.
 
 Rules:
 1. Every contradiction must name the clause ids involved.
@@ -374,7 +422,7 @@ def _find_model_contradictions(extract: AgreementExtract) -> list[GapFinding]:
     prompt = _CONTRADICTION_PROMPT.format(clauses=_clauses_block(extract))
 
     try:
-        report = gemma.ask_json(prompt, _ContradictionReport)
+        report = gemma.ask_json(prompt, _ContradictionReport, temperature=0.0)
     except Exception:
         # A model/network problem must never hide the deterministic findings.
         return []

@@ -79,7 +79,7 @@ def test_ask_json_passes_expected_args():
     kwargs = chat.call_args.kwargs
     assert kwargs["model"] == MODEL
     assert kwargs["format"] == Clause.model_json_schema()
-    assert kwargs["options"]["temperature"] == 0.1
+    assert kwargs["options"]["temperature"] == 0.0
     assert kwargs["messages"][0]["content"] == "Extract the deposit clause."
     assert "images" not in kwargs["messages"][0]
 

@@ -270,7 +270,15 @@ def show_finding_card(finding, index: int) -> None:
         st.markdown(heading, unsafe_allow_html=True)
 
         st.markdown("**What the agreement says**")
-        st.markdown(quote_html(finding.quoted_text), unsafe_allow_html=True)
+        if finding.quoted_text:
+            st.markdown(quote_html(finding.quoted_text), unsafe_allow_html=True)
+        else:
+            st.markdown(
+                '<div style="background-color:#ffebe9;color:#cf222e;padding:8px;'
+                'border-radius:6px;border:1px solid #ff818266;font-weight:bold;">'
+                'Not found in this document</div>',
+                unsafe_allow_html=True,
+            )
 
         st.markdown("**Risk explanation**")
         st.write(finding.risk_explanation)
@@ -300,7 +308,7 @@ def show_findings_tab() -> None:
 
     findings = st.session_state["bundle"].findings
     if not findings:
-        st.info("No findings were returned for this agreement.")
+        st.success("Clean agreement: No unfair clauses or legal risks detected in this document.")
         return
 
     # (1) Summary row of counts
@@ -348,18 +356,27 @@ def show_findings_tab() -> None:
 def show_gap_card(gap) -> None:
     """Draw one gap (conflict or missing detail) as a bordered card."""
     with st.container(border=True):
+        not_found_badge = ""
+        if gap.kind == "missing":
+            not_found_badge = (
+                ' &nbsp; <span style="background-color:#ffebe9;color:#cf222e;'
+                'padding:2px 8px;border-radius:12px;font-size:0.75rem;'
+                'font-weight:600;border:1px solid #ff818266;">'
+                'Not found in this document</span>'
+            )
         heading = (
             severity_badge_html(gap.severity)
             + " &nbsp; <b>"
             + html.escape(gap.title)
             + "</b>"
+            + not_found_badge
         )
         st.markdown(heading, unsafe_allow_html=True)
         st.write(gap.description)
         if gap.related_clause_ids:
             clauses_text = ", ".join(gap.related_clause_ids)
         else:
-            clauses_text = "none"
+            clauses_text = "None (not found in document)"
         st.write("Related clauses: " + clauses_text)
 
 
@@ -467,9 +484,11 @@ def show_simulator_tab() -> None:
         "This is only a scenario estimate."
     )
 
-    # Use the agreement's numbers if we have them, else simple defaults.
-    default_deposit = 60000.0
-    default_rent = 20000.0
+    # Use the agreement's numbers if we have them, else require manual entry without guessing.
+    default_deposit = 0.0
+    default_rent = 0.0
+    deposit_found = False
+    rent_found = False
     clauses = []
     bundle = st.session_state.get("bundle")
     if bundle is not None:
@@ -477,8 +496,10 @@ def show_simulator_tab() -> None:
         terms = bundle.extract.key_terms
         if terms.security_deposit:
             default_deposit = float(terms.security_deposit)
+            deposit_found = True
         if terms.monthly_rent:
             default_rent = float(terms.monthly_rent)
+            rent_found = True
 
     # The key changes when the default changes, so new data refills the box.
     col_dep, col_rent = st.columns(2)
@@ -489,6 +510,12 @@ def show_simulator_tab() -> None:
         step=1000.0,
         key="sim_deposit_" + str(int(default_deposit)),
     )
+    if not deposit_found:
+        col_dep.markdown(
+            '<span style="color:#cf222e;font-size:0.85rem;font-weight:600;">⚠️ Not found in this document (enter manually)</span>',
+            unsafe_allow_html=True,
+        )
+
     rent = col_rent.number_input(
         "Monthly rent (Rs.)",
         min_value=0.0,
@@ -496,6 +523,11 @@ def show_simulator_tab() -> None:
         step=500.0,
         key="sim_rent_" + str(int(default_rent)),
     )
+    if not rent_found:
+        col_rent.markdown(
+            '<span style="color:#cf222e;font-size:0.85rem;font-weight:600;">⚠️ Not found in this document (enter manually)</span>',
+            unsafe_allow_html=True,
+        )
 
     # Choices for the "linked clause" box
     clause_labels = ["None"]
@@ -766,13 +798,17 @@ def show_terms_form(session_id: str):
 
     default_rent = 0.0
     default_deposit = 0.0
+    rent_found = False
+    deposit_found = False
     bundle = st.session_state.get("bundle")
     if bundle is not None:
         terms = bundle.extract.key_terms
         if terms.monthly_rent:
             default_rent = float(terms.monthly_rent)
+            rent_found = True
         if terms.security_deposit:
             default_deposit = float(terms.security_deposit)
+            deposit_found = True
 
     col1, col2 = st.columns(2)
     rent = col1.number_input(
@@ -782,6 +818,11 @@ def show_terms_form(session_id: str):
         step=500.0,
         key="vterm_rent_" + session_id + "_" + str(int(default_rent)),
     )
+    if not rent_found:
+        col1.markdown(
+            '<span style="color:#cf222e;font-size:0.85rem;font-weight:600;">⚠️ Not found in this document</span>',
+            unsafe_allow_html=True,
+        )
     deposit = col2.number_input(
         "Security deposit (Rs.)",
         min_value=0.0,
@@ -789,6 +830,11 @@ def show_terms_form(session_id: str):
         step=1000.0,
         key="vterm_deposit_" + session_id + "_" + str(int(default_deposit)),
     )
+    if not deposit_found:
+        col2.markdown(
+            '<span style="color:#cf222e;font-size:0.85rem;font-weight:600;">⚠️ Not found in this document</span>',
+            unsafe_allow_html=True,
+        )
     maintenance = st.text_input(
         "Who pays for maintenance and repairs?",
         key="vterm_maint_" + session_id,
