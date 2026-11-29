@@ -97,21 +97,21 @@ def run_analysis(
     into a :class:`PipelineError` with a user-friendly message.
     """
     try:
-        _notify(progress_cb, 0.0, "Reading the agreementâ€¦")
+        _notify(progress_cb, 0.0, "Reading the agreement…")
         extract = extract_agreement(
             page_images,
             _scaled_cb(progress_cb, 0.0, _EXTRACT_END),
         )
 
-        _notify(progress_cb, _EXTRACT_END, "Checking clauses against the rulesâ€¦")
+        _notify(progress_cb, _EXTRACT_END, "Checking clauses against the rules…")
         findings = analyze_clauses(
             extract,
             _scaled_cb(progress_cb, _EXTRACT_END, _ANALYZE_END),
         )
 
-        _notify(progress_cb, _ANALYZE_END, "Looking for gaps and conflictsâ€¦")
+        _notify(progress_cb, _ANALYZE_END, "Looking for gaps and conflicts…")
         gaps = find_gaps(extract)
-        _notify(progress_cb, _GAPS_END, "Finishing upâ€¦")
+        _notify(progress_cb, _GAPS_END, "Finishing up…")
 
         bundle = schema.AnalysisBundle(
             extract=extract,
@@ -120,7 +120,7 @@ def run_analysis(
             created_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
         )
 
-        schema.to_json_file(bundle, config.LAST_RESULT_PATH)
+        # Do NOT write last_result.json — results are kept in session state only.
         _notify(progress_cb, 1.0, "Done.")
         return bundle
 

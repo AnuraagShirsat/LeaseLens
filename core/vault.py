@@ -6,7 +6,7 @@
 import json
 import re
 import shutil
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
 
@@ -17,6 +17,9 @@ import config
 
 # Photos are shrunk so that their longest side is at most this many pixels.
 MAX_PHOTO_SIDE = 1600
+
+# Vault folders older than this are deleted automatically.
+VAULT_MAX_AGE_HOURS = 24
 
 # A session id may only use letters, digits, minus and underscore.
 SESSION_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,64}")
@@ -220,6 +223,31 @@ def delete_all(session_id):
         return False
     shutil.rmtree(folder)
     return True
+
+
+def purge_old_vaults(max_age_hours: int = VAULT_MAX_AGE_HOURS) -> int:
+    """Delete vault session folders that are older than ``max_age_hours``.
+
+    Returns the number of folders deleted.
+    """
+    vault_root = Path(config.VAULT_DIR)
+    if not vault_root.exists():
+        return 0
+
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=max_age_hours)
+    deleted = 0
+    for folder in vault_root.iterdir():
+        if not folder.is_dir():
+            continue
+        try:
+            mtime = folder.stat().st_mtime
+            folder_time = datetime.fromtimestamp(mtime, tz=timezone.utc)
+            if folder_time < cutoff:
+                shutil.rmtree(folder)
+                deleted += 1
+        except Exception:
+            pass  # skip folders we cannot stat or delete
+    return deleted
 
 
 # ---------------------------------------------------------------

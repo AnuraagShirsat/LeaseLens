@@ -126,3 +126,25 @@ def test_export_report_handles_non_latin_text():
     vault.save_entry("s1", "Walls", "Check", "Price \u20b9500 and \u0c95\u0ca8\u0ccd\u0ca8\u0ca1")
     pdf_bytes = vault.export_report("s1", {"monthly_rent": "\u20b925000"})
     assert pdf_bytes.startswith(b"%PDF")
+
+
+def test_purge_old_vaults_deletes_only_expired(tmp_path):
+    import os
+    import time
+
+    vault.save_entry("old-session", "Walls", "Check", "Old note")
+    vault.save_entry("fresh-session", "Walls", "Check", "Fresh note")
+
+    old_dir = tmp_path / "old-session"
+    old_time = time.time() - (25 * 3600)  # 25 hours ago
+    os.utime(old_dir, (old_time, old_time))
+
+    deleted = vault.purge_old_vaults(max_age_hours=24)
+    assert deleted == 1
+    assert not old_dir.exists()
+    assert (tmp_path / "fresh-session").exists()
+
+
+def test_purge_old_vaults_handles_missing_dir(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "VAULT_DIR", str(tmp_path / "nonexistent"))
+    assert vault.purge_old_vaults() == 0

@@ -24,7 +24,7 @@ from typing import Callable, Optional, Sequence
 
 from pydantic import BaseModel
 
-import gemma
+from core import gemma
 from core.schema import AgreementExtract, Clause, KeyTerms
 
 

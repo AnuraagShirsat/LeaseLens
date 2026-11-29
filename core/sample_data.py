@@ -82,7 +82,7 @@ def _make_findings(clauses: list[Clause]) -> list[Finding]:
                               "deduction without naming items or amounts."),
             why_it_matters=("You may get back less deposit than expected, "
                             "and it may be hard to question the amount."),
-            evidence_status="verified_rule", rule_ids=["SAMPLE-1"],
+            evidence_status="verified_rule", rule_ids=["KA-013"],
             applicability_note="Whether this applies may depend on the type of premises.",
             confidence="high",
             suggested_question=("Could the agreement list which deductions "
@@ -95,7 +95,7 @@ def _make_findings(clauses: list[Clause]) -> list[Finding]:
                               "large amount to keep with a landlord."),
             why_it_matters=("A large amount may be tied up for a long time "
                             "if there is a dispute."),
-            evidence_status="verified_rule", rule_ids=["SAMPLE-2"],
+            evidence_status="verified_rule", rule_ids=["KA-013"],
             applicability_note=None, confidence="high",
             suggested_question=("Could the deposit be reduced, or could the "
                                 "return date be written down?"),
@@ -119,7 +119,7 @@ def _make_findings(clauses: list[Clause]) -> list[Finding]:
                               "with the 11-month agreement."),
             why_it_matters=("You may have to pay rent during the whole "
                             "notice period."),
-            evidence_status="verified_rule", rule_ids=["SAMPLE-3"],
+            evidence_status="verified_rule", rule_ids=["KA-011"],
             applicability_note="This may depend on the rent level.",
             confidence="medium",
             suggested_question="Could the notice period be 1 month for both sides?",

@@ -1,7 +1,6 @@
 streamlit
-ollama
+google-genai
 pydantic
-pytest
 pymupdf
 pillow
 fpdf2

@@ -24,8 +24,7 @@ from typing import Callable, Iterable, Optional
 
 from pydantic import BaseModel, Field
 
-import gemma
-from core import rules
+from core import gemma, rules
 from core.schema import (
     AgreementExtract,
     Clause,
@@ -59,11 +58,63 @@ def normalize_text(text: str) -> str:
     return " ".join(str(text or "").split()).casefold()
 
 
-def check_quantities_grounded(finding_text: str, quoted_text: str) -> tuple[bool, str | None]:
+def _normalize_number_str(value: float | int) -> str:
+    """Format a numeric value as a clean integer string when whole, else float string."""
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value)
+
+
+def _allowed_terms_numbers(key_terms: KeyTerms | None) -> tuple[set[str], set[str], set[str]]:
+    """Return (allowed_amounts, allowed_months, allowed_days) from extracted key_terms."""
+    amounts: set[str] = set()
+    months: set[str] = set()
+    days: set[str] = set()
+
+    if key_terms is None:
+        return amounts, months, days
+
+    if key_terms.monthly_rent is not None:
+        amounts.add(_normalize_number_str(key_terms.monthly_rent))
+    if key_terms.security_deposit is not None:
+        amounts.add(_normalize_number_str(key_terms.security_deposit))
+    for dep in key_terms.deposit_mentions or []:
+        amounts.add(_normalize_number_str(dep))
+
+    if key_terms.agreement_term_months is not None:
+        months.add(_normalize_number_str(key_terms.agreement_term_months))
+    if key_terms.lock_in_months is not None:
+        months.add(_normalize_number_str(key_terms.lock_in_months))
+    if key_terms.notice_period_days is not None:
+        days.add(_normalize_number_str(key_terms.notice_period_days))
+        if key_terms.notice_period_days % 30 == 0 and key_terms.notice_period_days > 0:
+            months.add(str(key_terms.notice_period_days // 30))
+
+    # Derived deposit-to-rent ratio in months (e.g. 150000 / 25000 -> "6")
+    if (
+        key_terms.security_deposit is not None
+        and key_terms.monthly_rent is not None
+        and key_terms.monthly_rent > 0
+    ):
+        ratio = key_terms.security_deposit / key_terms.monthly_rent
+        months.add(_normalize_number_str(round(ratio, 2)))
+
+    return amounts, months, days
+
+
+def check_quantities_grounded(
+    finding_text: str,
+    quoted_text: str,
+    contract_text: str = "",
+    key_terms: KeyTerms | None = None,
+) -> tuple[bool, str | None]:
     """Verify that any amount, number of months, or number of days mentioned
-    in the finding also appears in the quoted text.
+    in the finding appears in the quoted text, anywhere in the full contract text,
+    or matches a value (or derived value) in the extracted key_terms.
     """
-    clean_quote_digits = re.sub(r"[\s,]", "", quoted_text or "")
+    combined_source = f"{quoted_text or ''}\n{contract_text or ''}"
+    clean_source_digits = re.sub(r"[\s,]", "", combined_source)
+    term_amounts, term_months, term_days = _allowed_terms_numbers(key_terms)
 
     # 1. Amounts: currency amounts (Rs. 1,50,000, $500, ₹60,000) or comma-separated numbers
     amount_patterns = [
@@ -74,8 +125,8 @@ def check_quantities_grounded(finding_text: str, quoted_text: str) -> tuple[bool
         for m in re.finditer(pat, finding_text, re.IGNORECASE):
             raw_amt = m.group(1) if m.groups() else m.group(0)
             digits = re.sub(r"[^\d.]", "", raw_amt)
-            if digits and digits not in clean_quote_digits:
-                return False, f"Amount '{raw_amt}' in finding does not appear in quoted text"
+            if digits and digits not in clean_source_digits and digits not in term_amounts:
+                return False, f"Amount '{raw_amt}' in finding does not appear in contract or terms"
 
     # 2. Number of months: e.g. "6 months", "11-month", "3 months", "one month"
     word_months = {
@@ -90,16 +141,16 @@ def check_quantities_grounded(finding_text: str, quoted_text: str) -> tuple[bool
         if re.search(rf"\b{word}\s*(?:-| )?\s*months?\b", finding_text, re.IGNORECASE):
             found_months.add(num)
 
-    quote_months: set[str] = set()
-    for m in re.finditer(r"\b(\d+(?:\.\d+)?)\s*(?:-| )?\s*months?\b", quoted_text, re.IGNORECASE):
-        quote_months.add(m.group(1))
+    source_months: set[str] = set(term_months)
+    for m in re.finditer(r"\b(\d+(?:\.\d+)?)\s*(?:-| )?\s*months?\b", combined_source, re.IGNORECASE):
+        source_months.add(m.group(1))
     for word, num in word_months.items():
-        if re.search(rf"\b{word}\s*(?:-| )?\s*months?\b", quoted_text, re.IGNORECASE):
-            quote_months.add(num)
+        if re.search(rf"\b{word}\s*(?:-| )?\s*months?\b", combined_source, re.IGNORECASE):
+            source_months.add(num)
 
     for m in found_months:
-        if m not in quote_months:
-            return False, f"Number of months ({m}) in finding does not appear in quoted text"
+        if m not in source_months:
+            return False, f"Number of months ({m}) in finding does not appear in contract or terms"
 
     # 3. Number of days: e.g. "30 days", "90-day", "15 days", "thirty days"
     word_days = {
@@ -113,21 +164,25 @@ def check_quantities_grounded(finding_text: str, quoted_text: str) -> tuple[bool
         if re.search(rf"\b{word}\s*(?:-| )?\s*days?\b", finding_text, re.IGNORECASE):
             found_days.add(num)
 
-    quote_days: set[str] = set()
-    for m in re.finditer(r"\b(\d+)\s*(?:-| )?\s*days?\b", quoted_text, re.IGNORECASE):
-        quote_days.add(m.group(1))
+    source_days: set[str] = set(term_days)
+    for m in re.finditer(r"\b(\d+)\s*(?:-| )?\s*days?\b", combined_source, re.IGNORECASE):
+        source_days.add(m.group(1))
     for word, num in word_days.items():
-        if re.search(rf"\b{word}\s*(?:-| )?\s*days?\b", quoted_text, re.IGNORECASE):
-            quote_days.add(num)
+        if re.search(rf"\b{word}\s*(?:-| )?\s*days?\b", combined_source, re.IGNORECASE):
+            source_days.add(num)
 
     for d in found_days:
-        if d not in quote_days:
-            return False, f"Number of days ({d}) in finding does not appear in quoted text"
+        if d not in source_days:
+            return False, f"Number of days ({d}) in finding does not appear in contract or terms"
 
     return True, None
 
 
-def check_finding_grounding(finding: Finding, contract_text: str) -> tuple[bool, str | None]:
+def check_finding_grounding(
+    finding: Finding,
+    contract_text: str,
+    key_terms: KeyTerms | None = None,
+) -> tuple[bool, str | None]:
     """Validate that finding satisfies all grounding rules."""
     quote = (finding.quoted_text or "").strip()
     if not quote:
@@ -138,17 +193,22 @@ def check_finding_grounding(finding: Finding, contract_text: str) -> tuple[bool,
     if norm_quote not in norm_contract:
         return False, f"Quoted text not found in contract text: {quote!r}"
 
-    # Must cite at least one rule_id that exists in the KB
-    if not finding.rule_ids:
-        return False, "Finding does not cite any rule_id"
-
-    for rid in finding.rule_ids:
-        if not rules.get_rule(rid):
-            return False, f"Finding cites unknown rule_id: {rid}"
+    # Rule ID check:
+    # - If rule_ids are cited, every cited rule_id must exist in the KB.
+    # - If evidence_status is verified_rule, at least one valid rule_id is required.
+    # - If evidence_status is no_verified_rule_found and rule_ids is empty, it is a valid general caution.
+    if finding.rule_ids:
+        for rid in finding.rule_ids:
+            if not rules.get_rule(rid):
+                return False, f"Finding cites unknown rule_id: {rid}"
+    elif finding.evidence_status == "verified_rule":
+        return False, "Verified finding does not cite any rule_id"
 
     # Amounts, months, days check
     finding_text = f"{finding.risk_explanation} {finding.why_it_matters} {finding.applicability_note or ''}"
-    ok, reason = check_quantities_grounded(finding_text, quote)
+    ok, reason = check_quantities_grounded(
+        finding_text, quote, contract_text=contract_text, key_terms=key_terms
+    )
     if not ok:
         return False, reason
 
@@ -421,18 +481,27 @@ def _analyze_clause(
     proposed = [rid for rid in draft.rule_ids if rid in candidate_ids]
     validated = rules.validate_rule_ids(proposed)
 
-    # Each finding must cite a rule_id that exists in the KB. Remove any finding with an unknown rule_id.
-    if not validated:
+    # If the model cited rule_ids, at least one must be valid in the KB;
+    # findings with only unknown/made-up rule_ids are dropped.
+    # If the model cited no rule_ids at all (empty list), keep as a general caution
+    # ("no_verified_rule_found").
+    if draft.rule_ids and not validated:
         logger.warning(
-            "Dropping finding for clause %s: no valid rule_id found in KB (draft cited: %s)",
+            "Dropping finding for clause %s: cited unknown/invalid rule_ids (draft cited: %s)",
             clause.clause_id,
             draft.rule_ids,
         )
         return None
 
+    evidence_status: EvidenceStatus = (
+        "verified_rule" if validated else "no_verified_rule_found"
+    )
+
     # 3. Grounding of quantities: amounts, months, days
     finding_text = f"{draft.risk_explanation} {draft.why_it_matters} {draft.applicability_note or ''}"
-    ok, reason = check_quantities_grounded(finding_text, quote)
+    ok, reason = check_quantities_grounded(
+        finding_text, quote, contract_text=contract_text, key_terms=key_terms
+    )
     if not ok:
         logger.warning(
             "Dropping finding for clause %s: %s",
@@ -450,7 +519,7 @@ def _analyze_clause(
         risk=draft.risk,
         risk_explanation=draft.risk_explanation,
         why_it_matters=draft.why_it_matters,
-        evidence_status="verified_rule",
+        evidence_status=evidence_status,
         rule_ids=validated,
         applicability_note=draft.applicability_note,
         confidence=confidence,
@@ -486,7 +555,9 @@ def analyze_clauses(
         if finding is None:
             continue
 
-        if topic == "other" and finding.risk == "low":
+        if finding.risk == "low" and (
+            topic == "other" or finding.evidence_status == "no_verified_rule_found"
+        ):
             continue
 
         findings.append(finding)

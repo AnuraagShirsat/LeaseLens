@@ -103,10 +103,8 @@ def test_run_analysis_happy_path(isolated_result_path, fake_stages):
     assert len(bundle.gaps) == 1
     assert isinstance(bundle.created_at, str) and bundle.created_at
 
-    # Saved to disk and reloadable.
-    assert isolated_result_path.exists()
-    reloaded = schema.from_json_file(isolated_result_path)
-    assert reloaded == bundle
+    # Global last_result.json is no longer written by run_analysis.
+    assert not isolated_result_path.exists()
 
     # Each stage was called once with the expected arguments.
     assert len(fake_stages["extract"]) == 1
@@ -209,6 +207,8 @@ def test_load_last_result_missing_file(isolated_result_path):
 
 def test_load_last_result_roundtrip(isolated_result_path, fake_stages):
     written = pipeline.run_analysis(["page1.png"])
+    assert not isolated_result_path.exists()
+    schema.to_json_file(written, isolated_result_path)
     loaded = pipeline.load_last_result()
     assert loaded == written
 

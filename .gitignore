@@ -184,3 +184,6 @@ vault_data/
 .venv/
 __pycache__/
 *.env
+data/
+.streamlit/secrets.toml
+*.zip

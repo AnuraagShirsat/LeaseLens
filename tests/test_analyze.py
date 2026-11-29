@@ -246,7 +246,7 @@ def test_other_topic_low_risk_is_skipped(monkeypatch, kb, extract_two_clauses):
     assert findings == []
 
 
-def test_finding_without_rule_id_is_dropped(monkeypatch, kb, extract_two_clauses):
+def test_finding_without_rule_id_is_kept_as_general_caution(monkeypatch, kb, extract_two_clauses):
     classification = [
         {"clause_id": "c1", "topic": "other"},
         {"clause_id": "c2", "topic": "other"},
@@ -266,8 +266,11 @@ def test_finding_without_rule_id_is_dropped(monkeypatch, kb, extract_two_clauses
     monkeypatch.setattr(analyze.gemma, "ask_json", fake)
 
     findings = analyze.analyze_clauses(extract_two_clauses)
-    # Findings without any rule_id from KB must be dropped
-    assert len(findings) == 0
+    # Grounded findings with no matching KB rule are kept as general cautions
+    assert len(findings) == 2
+    for f in findings:
+        assert f.evidence_status == "no_verified_rule_found"
+        assert f.rule_ids == []
 
 
 # --------------------------------------------------------------------------- #
@@ -493,3 +496,88 @@ def test_progress_cb_is_invoked(monkeypatch, kb, extract_two_clauses):
 
     assert any("Classifying" in e for e in events)
     assert any("Analyzing" in e for e in events)
+
+
+def test_derived_six_months_of_rent_is_kept(monkeypatch, kb):
+    """'6 months of rent' derived from monthly_rent=25000 and security_deposit=150000 is kept."""
+    clause = Clause(
+        clause_id="c1",
+        text="The Tenant shall pay a security deposit of Rs. 1,50,000.",
+        page=1,
+        read_confidence="high",
+    )
+    extract = AgreementExtract(
+        clauses=[clause],
+        key_terms=KeyTerms(monthly_rent=25000, security_deposit=150000),
+        full_text=clause.text,
+        page_count=1,
+    )
+    fake = _make_fake_ask_json(
+        [{"clause_id": "c1", "topic": "deposit"}],
+        findings_by_topic={
+            "deposit": {
+                "quoted_text": clause.text,
+                "risk": "medium",
+                "risk_explanation": "The deposit is 6 months of rent, which is large.",
+                "why_it_matters": "A large sum is tied up.",
+                "rule_ids": ["R-DEP-1"],
+                "confidence": "high",
+                "suggested_question": "Can the deposit be reduced?",
+            }
+        },
+    )
+    monkeypatch.setattr(analyze.gemma, "ask_json", fake)
+
+    findings = analyze.analyze_clauses(extract)
+    assert len(findings) == 1
+    assert "6 months" in findings[0].risk_explanation
+
+
+def test_invented_amount_rs_99999_is_dropped(monkeypatch, kb, extract_two_clauses):
+    """An invented amount 'Rs. 99,999' appearing nowhere in contract or terms is dropped."""
+    classification = [
+        {"clause_id": "c1", "topic": "deposit"},
+        {"clause_id": "c2", "topic": "other"},
+    ]
+    invented_draft = {
+        "quoted_text": extract_two_clauses.clauses[0].text,
+        "risk": "high",
+        "risk_explanation": "You could be charged Rs. 99,999 unfairly.",
+        "why_it_matters": "Large loss.",
+        "rule_ids": ["R-DEP-1"],
+        "confidence": "high",
+        "suggested_question": "Can this be capped?",
+    }
+    fake = _make_fake_ask_json(
+        classification,
+        findings_by_topic={"deposit": invented_draft, "other": _OTHER_DRAFT_LOW},
+    )
+    monkeypatch.setattr(analyze.gemma, "ask_json", fake)
+
+    findings = analyze.analyze_clauses(extract_two_clauses)
+    assert len(findings) == 0
+
+
+def test_unknown_rule_id_still_dropped(monkeypatch, kb, extract_two_clauses):
+    """A grounded quote citing a made-up rule_id must still be dropped."""
+    classification = [
+        {"clause_id": "c1", "topic": "deposit"},
+        {"clause_id": "c2", "topic": "other"},
+    ]
+    bad_rule_draft = {
+        "quoted_text": extract_two_clauses.clauses[0].text,
+        "risk": "high",
+        "risk_explanation": "Unfair deposit clause.",
+        "why_it_matters": "Risk of deposit loss.",
+        "rule_ids": ["MADE-UP-RULE-999"],
+        "confidence": "high",
+        "suggested_question": "Can this be changed?",
+    }
+    fake = _make_fake_ask_json(
+        classification,
+        findings_by_topic={"deposit": bad_rule_draft, "other": _OTHER_DRAFT_LOW},
+    )
+    monkeypatch.setattr(analyze.gemma, "ask_json", fake)
+
+    findings = analyze.analyze_clauses(extract_two_clauses)
+    assert len(findings) == 0

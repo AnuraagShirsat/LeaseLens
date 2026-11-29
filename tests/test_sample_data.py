@@ -40,3 +40,24 @@ def test_sample_rules_are_marked_fake():
     assert ids == {"SAMPLE-1", "SAMPLE-2", "SAMPLE-3"}
     for rule in rules:
         assert SAMPLE_MARKER in rule.title
+
+
+def test_demo_flow_shows_findings_and_passes_grounding():
+    from core import analyze, rules
+
+    rules.load_rules()
+    try:
+        bundle = get_sample_bundle()
+        assert len(bundle.findings) > 0
+        assert len(bundle.gaps) > 0
+        surviving = [
+            f
+            for f in bundle.findings
+            if analyze.check_finding_grounding(
+                f, bundle.extract.full_text, key_terms=bundle.extract.key_terms
+            )[0]
+        ]
+        assert len(surviving) == len(bundle.findings)
+        assert len(surviving) > 0
+    finally:
+        rules._reset_cache()
