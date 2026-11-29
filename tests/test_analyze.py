@@ -149,7 +149,7 @@ def test_fake_rule_id_is_removed(monkeypatch, kb, extract_two_clauses):
     assert f.evidence_status == "verified_rule"
 
 
-def test_only_fake_rule_ids_mark_no_verified_rule(monkeypatch, kb, extract_two_clauses):
+def test_only_fake_rule_ids_are_dropped(monkeypatch, kb, extract_two_clauses):
     classification = [
         {"clause_id": "c1", "topic": "deposit"},
         {"clause_id": "c2", "topic": "other"},
@@ -167,14 +167,11 @@ def test_only_fake_rule_ids_mark_no_verified_rule(monkeypatch, kb, extract_two_c
     monkeypatch.setattr(analyze.gemma, "ask_json", fake)
 
     findings = analyze.analyze_clauses(extract_two_clauses)
-
-    assert len(findings) == 1
-    assert findings[0].clause_id == "c1"
-    assert findings[0].rule_ids == []
-    assert findings[0].evidence_status == "no_verified_rule_found"
+    # Citing only unknown rule_ids must cause the finding to be removed
+    assert len(findings) == 0
 
 
-def test_rule_in_kb_but_not_in_candidates_is_removed(monkeypatch, kb, extract_two_clauses):
+def test_rule_in_kb_but_not_in_candidates_is_dropped(monkeypatch, kb, extract_two_clauses):
     classification = [
         {"clause_id": "c1", "topic": "utilities"},
         {"clause_id": "c2", "topic": "other"},
@@ -195,12 +192,8 @@ def test_rule_in_kb_but_not_in_candidates_is_removed(monkeypatch, kb, extract_tw
     monkeypatch.setattr(analyze.gemma, "ask_json", fake)
 
     findings = analyze.analyze_clauses(extract_two_clauses)
-
-    assert len(findings) == 1
-    assert findings[0].clause_id == "c1"
-    assert findings[0].topic == "utilities"
-    assert findings[0].rule_ids == []
-    assert findings[0].evidence_status == "no_verified_rule_found"
+    # Rule not matching the topic candidates is dropped, leaving no valid rule -> finding dropped
+    assert len(findings) == 0
 
 
 def test_confidence_is_lower_of_model_and_read(monkeypatch, kb):
@@ -253,7 +246,7 @@ def test_other_topic_low_risk_is_skipped(monkeypatch, kb, extract_two_clauses):
     assert findings == []
 
 
-def test_other_topic_medium_risk_is_kept(monkeypatch, kb, extract_two_clauses):
+def test_finding_without_rule_id_is_dropped(monkeypatch, kb, extract_two_clauses):
     classification = [
         {"clause_id": "c1", "topic": "other"},
         {"clause_id": "c2", "topic": "other"},
@@ -273,9 +266,180 @@ def test_other_topic_medium_risk_is_kept(monkeypatch, kb, extract_two_clauses):
     monkeypatch.setattr(analyze.gemma, "ask_json", fake)
 
     findings = analyze.analyze_clauses(extract_two_clauses)
-    assert len(findings) == 2
-    assert all(f.topic == "other" for f in findings)
-    assert all(f.evidence_status == "no_verified_rule_found" for f in findings)
+    # Findings without any rule_id from KB must be dropped
+    assert len(findings) == 0
+
+
+# --------------------------------------------------------------------------- #
+# Grounding tests (Requirement 7)
+# --------------------------------------------------------------------------- #
+
+def test_clean_agreement_produces_zero_findings(monkeypatch, kb):
+    """A clean, fully compliant agreement must produce zero findings."""
+    clean_clauses = [
+        Clause(
+            clause_id="c1",
+            text="The Tenant shall pay a monthly rent of Rs. 20,000 on or before the 5th of each month.",
+            page=1,
+            read_confidence="high",
+        ),
+        Clause(
+            clause_id="c2",
+            text="The Tenant has paid a refundable security deposit of Rs. 40,000 to be returned within 30 days of vacating.",
+            page=1,
+            read_confidence="high",
+        ),
+        Clause(
+            clause_id="c3",
+            text="This agreement is for a period of 11 months with a lock-in period of 1 month.",
+            page=1,
+            read_confidence="high",
+        ),
+        Clause(
+            clause_id="c4",
+            text="Either party may terminate this agreement by giving 30 days written notice.",
+            page=2,
+            read_confidence="high",
+        ),
+    ]
+    clean_extract = AgreementExtract(
+        clauses=clean_clauses,
+        key_terms=KeyTerms(
+            monthly_rent=20000,
+            security_deposit=40000,
+            agreement_term_months=11,
+            lock_in_months=1,
+            notice_period_days=30,
+        ),
+        full_text="\n".join(c.text for c in clean_clauses),
+        page_count=2,
+    )
+
+    # Mock model that finds no violations on balanced clauses
+    classification = [
+        {"clause_id": "c1", "topic": "other"},
+        {"clause_id": "c2", "topic": "deposit"},
+        {"clause_id": "c3", "topic": "lock_in"},
+        {"clause_id": "c4", "topic": "termination_notice"},
+    ]
+    clean_draft = {
+        "risk": "low",
+        "risk_explanation": "Standard balanced clause.",
+        "why_it_matters": "Complies with standard terms.",
+        "rule_ids": [],
+        "applicability_note": None,
+        "confidence": "high",
+        "suggested_question": "",
+    }
+    fake = _make_fake_ask_json(classification, finding=clean_draft)
+    monkeypatch.setattr(analyze.gemma, "ask_json", fake)
+
+    findings = analyze.analyze_clauses(clean_extract)
+    assert findings == []
+
+
+def test_mock_model_made_up_quote_and_made_up_rule_id_are_removed(
+    monkeypatch, kb, extract_two_clauses
+):
+    """A finding with a made-up quote and a finding with a made-up rule_id must both be removed."""
+    classification = [
+        {"clause_id": "c1", "topic": "deposit"},
+        {"clause_id": "c2", "topic": "deposit"},
+    ]
+    # Draft 1 has a made-up quote not anywhere in the contract text
+    made_up_quote_draft = {
+        "quoted_text": "The tenant shall pay a 50% non-refundable penalty to landlord.",
+        "risk": "high",
+        "risk_explanation": "Severe financial penalty.",
+        "why_it_matters": "Unfair penalty.",
+        "rule_ids": ["R-DEP-1"],
+        "confidence": "high",
+        "suggested_question": "Can this be removed?",
+    }
+    # Draft 2 has a valid quote from c2, but cites a made-up rule_id
+    made_up_rule_draft = {
+        "quoted_text": "IN WITNESS WHEREOF the parties have signed below.",
+        "risk": "medium",
+        "risk_explanation": "Formal execution.",
+        "why_it_matters": "Needs valid signature.",
+        "rule_ids": ["NON-EXISTENT-RULE-9999"],
+        "confidence": "high",
+        "suggested_question": "Where do we sign?",
+    }
+
+    def fake_ask_json(prompt, response_model, *args, **kwargs):
+        if response_model.__name__ == "_ClassificationResult":
+            return response_model(classifications=classification)
+        if response_model.__name__ == "_FindingDraft":
+            if "c1" in prompt or "non-refundable under all" in prompt:
+                return response_model(**made_up_quote_draft)
+            return response_model(**made_up_rule_draft)
+        raise AssertionError(f"Unexpected: {response_model}")
+
+    monkeypatch.setattr(analyze.gemma, "ask_json", fake_ask_json)
+
+    findings = analyze.analyze_clauses(extract_two_clauses)
+    # Both the made-up quote finding and the made-up rule_id finding MUST be removed
+    assert len(findings) == 0
+
+
+def test_every_shown_quote_is_substring_of_source_text(
+    monkeypatch, kb, extract_two_clauses
+):
+    """Assert that every finding that survives has a quoted_text that is a substring of source text."""
+    classification = [
+        {"clause_id": "c1", "topic": "deposit"},
+        {"clause_id": "c2", "topic": "other"},
+    ]
+    valid_draft = {
+        "quoted_text": "security deposit shall be non-refundable",
+        "risk": "high",
+        "risk_explanation": "The deposit is non-refundable.",
+        "why_it_matters": "Risk of deposit loss.",
+        "rule_ids": ["R-DEP-1"],
+        "confidence": "high",
+        "suggested_question": "Could the deposit be refundable?",
+    }
+    fake = _make_fake_ask_json(
+        classification,
+        findings_by_topic={"deposit": valid_draft, "other": _OTHER_DRAFT_LOW},
+    )
+    monkeypatch.setattr(analyze.gemma, "ask_json", fake)
+
+    findings = analyze.analyze_clauses(extract_two_clauses)
+    assert len(findings) == 1
+
+    source_norm = analyze.normalize_text(extract_two_clauses.full_text)
+    for f in findings:
+        assert len(f.quoted_text.strip()) > 0
+        quote_norm = analyze.normalize_text(f.quoted_text)
+        assert quote_norm in source_norm
+
+
+def test_finding_with_ungrounded_quantities_is_dropped(monkeypatch, kb, extract_two_clauses):
+    """If a finding mentions amounts, months, or days not in the quote, it must be dropped."""
+    classification = [
+        {"clause_id": "c1", "topic": "deposit"},
+        {"clause_id": "c2", "topic": "other"},
+    ]
+    # Clause c1 quote has no mention of '6 months' or '90 days' or 'Rs. 99,000'
+    ungrounded_months_draft = {
+        "quoted_text": "The security deposit shall be non-refundable under all circumstances.",
+        "risk": "high",
+        "risk_explanation": "The deposit is 6 months of rent which is excessive.",
+        "why_it_matters": "Ties up money for 6 months.",
+        "rule_ids": ["R-DEP-1"],
+        "confidence": "high",
+        "suggested_question": "Can this be reduced?",
+    }
+    fake = _make_fake_ask_json(
+        classification,
+        findings_by_topic={"deposit": ungrounded_months_draft, "other": _OTHER_DRAFT_LOW},
+    )
+    monkeypatch.setattr(analyze.gemma, "ask_json", fake)
+
+    findings = analyze.analyze_clauses(extract_two_clauses)
+    assert len(findings) == 0
 
 
 def test_classification_called_once_and_only_one_analysis_per_clause(

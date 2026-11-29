@@ -157,6 +157,7 @@ def ask_json(
     response_model: Type[T],
     images: Optional[list[bytes]] = None,
     retries: int = 2,
+    temperature: float = 0.0,
 ) -> T:
     """Ask the model and parse+validate the reply into `response_model`."""
     _ensure_ready()
@@ -173,7 +174,7 @@ def ask_json(
                 "No prose, no markdown, no code fences."
             )
 
-        raw = _chat(messages, format=schema, temperature=0.1)
+        raw = _chat(messages, format=schema, temperature=temperature)
 
         try:
             cleaned = _strip_code_fences(raw)
