@@ -24,8 +24,7 @@ from typing import Callable, Iterable, Optional
 
 from pydantic import BaseModel, Field
 
-import gemma
-from core import rules
+from core import gemma, rules
 from core.schema import (
     AgreementExtract,
     Clause,

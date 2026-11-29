@@ -19,6 +19,7 @@ from core.vault import (
     delete_all,
     export_report,
     list_entries,
+    purge_old_vaults,
     save_entry,
 )
 
@@ -39,7 +40,7 @@ MISSING_NOTE = (
 
 VAULT_CONSENT = (
     "I agree to store my notes and photos on this computer only, "
-    "in the vault_data folder. Nothing is uploaded anywhere."
+    "in the vault_data folder. Vault photos are NOT uploaded to any service."
 )
 
 # Colours and words used on the screens
@@ -102,19 +103,18 @@ def rupees(amount) -> str:
 
 
 # ---------------------------------------------------------------
-# Helper: is the AI (Ollama) available?
+# Helper: is the AI (Gemini) available?
 # ---------------------------------------------------------------
 def get_ai_status() -> str:
     """Return a short text describing whether the AI is connected."""
     try:
-        # This file is written by Member 1. It may not exist yet.
-        from core.gemma import is_ollama_running
+        from core.gemma import is_available
     except Exception:
         return "AI not connected"
     try:
-        if is_ollama_running():
-            return "AI connected (Ollama is running)"
-        return "Ollama is not running. Please open the Ollama app."
+        if is_available():
+            return "AI connected (Gemini API)"
+        return "Gemini API key not configured. Set GEMINI_API_KEY."
     except Exception:
         return "AI not connected"
 
@@ -948,6 +948,14 @@ def show_vault_tab() -> None:
     show_vault_buttons(session_id, agreed_terms)
 
 
+# Auto-purge vault folders older than 24 hours once per session
+if not st.session_state.get("_vault_purged"):
+    try:
+        purge_old_vaults()
+    except Exception:
+        pass
+    st.session_state["_vault_purged"] = True
+
 # ---------------------------------------------------------------
 # Sidebar
 # ---------------------------------------------------------------
@@ -980,7 +988,9 @@ with tab_upload:
     st.subheader("Upload your rental agreement")
     st.write(
         "Upload photos or a PDF of your agreement. "
-        "Everything stays on this computer."
+        "Pages are sent to Google's Gemini API for analysis. "
+        "The free tier may use inputs to improve Google products. "
+        "Please hide or remove names and addresses before uploading."
     )
 
     uploaded_files = st.file_uploader(

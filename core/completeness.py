@@ -415,7 +415,7 @@ def _find_model_contradictions(extract: AgreementExtract) -> list[GapFinding]:
         return []
 
     try:
-        import gemma  # imported lazily: Part A must not need Ollama
+        from core import gemma  # imported lazily: Part A must not need Ollama
     except ImportError:
         return []
 
